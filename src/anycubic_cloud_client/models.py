@@ -429,7 +429,11 @@ def _default[T](value: T | None, default: T) -> T:
 
 
 def parse_ace_units(value: object) -> tuple[AceUnit, ...]:
-    """``multi_color_box``: an object for one ACE, a list for several (B §10 Q4)."""
+    """``multi_color_box``: an object or a list of units (B §2.3.10).
+
+    The shape follows the endpoint, not the count: E6 gives the first unit
+    alone as an object, the E4 row a list of every unit (B §10 Q4).
+    """
     raw = [value] if isinstance(value, Mapping) else as_list(value)
     units: list[AceUnit] = []
     for position, entry in enumerate(e for e in raw if isinstance(e, Mapping)):
@@ -531,6 +535,9 @@ class PrinterSummary:
     machine_mac: str | None = field(default=None, repr=False)
     type_function_ids: tuple[int, ...] = ()
     firmware: FirmwareInfo | None = None
+    ace_units: tuple[AceUnit, ...] = ()
+    """E4's ``multi_color_box``: every ACE unit (B §2.1); E5 may have none."""
+    max_box_num: int | None = None
     raw: Mapping[str, Any] = field(default=_EMPTY, repr=False, compare=False)
 
     @classmethod
@@ -556,6 +563,8 @@ class PrinterSummary:
             firmware=FirmwareInfo.from_data(version)
             if isinstance(version, Mapping)
             else None,
+            ace_units=parse_ace_units(data.get("multi_color_box")),
+            max_box_num=as_int(data.get("max_box_num")),
             raw=data,
         )
 
@@ -628,6 +637,7 @@ class PrinterDetail:
     tools: tuple[Mapping[str, Any], ...] = field(default=(), repr=False)
     external_holder: ExternalHolder | None = None
     ace_units: tuple[AceUnit, ...] = ()
+    """The **first** unit only, even on a printer with more (B §2.3.10)."""
     features: Mapping[str, bool] = field(default=_EMPTY, repr=False)
     temp_limit: TempLimits = TempLimits()
     free_temp_limit: TempLimits = TempLimits()
@@ -696,6 +706,13 @@ class PrinterDetail:
     @property
     def has_ace(self) -> bool:
         return bool(self.ace_units)
+
+    @property
+    def has_several_ace_units(self) -> bool:
+        """More than one ``multi_color_box_version`` entry: how E6 gives a
+        second unit away while naming the first alone. The units themselves
+        are in the E4 row (B §2.3.10)."""
+        return len(self.ace_firmware) > 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -807,6 +824,8 @@ class JobSettings:
     """Millimetres of filament extruded so far."""
     state: str | None = None
     slicer: str | None = None
+    print_time: Number | None = None
+    """Minutes elapsed, as the printer last reported them (B §3.1.1)."""
     raw: Mapping[str, Any] = field(default=_EMPTY, repr=False, compare=False)
 
     @classmethod
@@ -820,6 +839,7 @@ class JobSettings:
             supplies_usage=as_number(data.get("supplies_usage")),
             state=as_str(data.get("state")),
             slicer=as_str(data.get("slicer")),
+            print_time=as_number(data.get("print_time")),
             raw=data,
         )
 
