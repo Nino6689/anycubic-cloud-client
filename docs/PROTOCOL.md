@@ -1013,6 +1013,8 @@ tolerate absence.
 | `material_type` | string | no | `Filament` / `Resin` (top level here, under `base` in E6) |
 | `parameter` | object | no | §2.3.4 |
 | `version` | object | yes | printer firmware, §2.3.5 |
+| `multi_color_box` | array | no | **every** ACE unit of the printer, each as in §2.3.10 with its own live `loaded_slot`. The only HTTP record that names a second unit: E6 gives the first alone (§2.3.10). Observed on a Kobra 4 with two ACE 2 Pro (hass-anycubic #51). |
+| `max_box_num` | integer | no | as in E6 (observed 2 on that printer) |
 | `color` | array of `[r,g,b]` arrays | no | colour list. Only the first 4 entries are meaningful unless a later entry contains a component other than `-2` (`-2` = unused filler). Purpose not established; not used by entities. |
 
 #### 2.2 E5 — Printers status (`GET /work/printer/printersStatus`)
@@ -1053,11 +1055,11 @@ firmware, ACE and external-holder state, capabilities and lifetime counters.
 | `multi_color_box_version` | array | §2.3.6 — ACE update entities |
 | `tools` | array | §2.3.7 — parsed, not surfaced |
 | `external_shelves` | object | §2.3.8 — `external_spool_*` (BEH §2.7) |
-| `multi_color_box` | object **or** array | §2.3.10 — every ACE entity (BEH §2.8–2.9) |
+| `multi_color_box` | object | §2.3.10 — the **first** ACE unit only, even on a printer with two; the others are in the E4 row |
 | `temp_limit` | object | `hotbed_temp_limit` `[min,max]`, `nozzle_temp_limit` `[min,max]` in °C for printing. **Ignored by the library.** |
 | `free_temp_limit` | object | same shape; limits for idle preheating (observed `[0,110]` bed, `[0,320]` nozzle). **Ignored by the library.** |
 | `features` | array of `{name, value}` | named booleans, see §2.3.11. **Ignored by the library** on this path. |
-| `max_box_num` | integer | maximum ACE units the printer supports (observed 4). Ignored. |
+| `max_box_num` | integer | maximum ACE units the printer supports (observed 4, and 2 on a Kobra 4). Ignored. |
 | `nozzle_diameter` | number | mm. Ignored. |
 | `head_tools_model`, `rotate_deg`, `is_queue_task`, `need_update`, `advance`, `help_url`, `quick_start_url`, `is_read_quick_start_url`, `maintenance_manual_url`, `releasefilm_url` | various | ignored |
 
@@ -1191,10 +1193,24 @@ BEH §2.14 exposes as `supported_functions`.
 
 ##### 2.3.10 `multi_color_box` (ACE units)
 
-**Shape quirk:** a single ACE may arrive as a bare **object**; several arrive
-as an **array**. Treat an object as a one-element array. The number of ACE
-units = number of elements. A later report naming fewer boxes updates those
-boxes and keeps the others (BEH §1.7).
+**Shape quirk:** the value is a bare **object** or an **array**. Treat an
+object as a one-element array. A later report naming fewer boxes updates
+those boxes and keeps the others (BEH §1.7).
+
+**Which record names which units (corrected 2026-12-16, hass-anycubic #51).**
+The shape does not follow the number of units; it follows the endpoint:
+
+- **E6** gives one object: the printer's **first** unit, whatever the count.
+  Captured from a Kobra 4 with two ACE 2 Pro, mid-print from the second
+  unit: E6 held the first unit alone, `loaded_slot` −1, beside two
+  `multi_color_box_version` entries (`box_id` 0 and 1) and `max_box_num` 2.
+- **E4** gives an array of **every** unit in the printer's row. The same
+  printer at the same moment: two units, `loaded_slot` −1 and 1.
+
+So the number of ACE units is **not** the number of elements in E6. More
+than one `multi_color_box_version` entry is how E6 gives a second unit away;
+the units themselves, and which of them is feeding, are read from E4 (or
+from a `multiColorBox` report over MQTT, §4.10).
 
 Per box:
 
@@ -2202,7 +2218,7 @@ normal 60 s).
 | Q1 | `code` is never checked; decisions hang on `data` null-ness and `msg` text. | §0.3 |
 | Q2 | Orders in the wrong shape are **accepted** (`Operation successful`) but ignored by the printer: `order_id` must be a string for printer-level, query and camera orders and an integer for project/control orders; printer-level orders must omit `project_id`. | §5.1 |
 | Q3 | Order 6 (print settings) is refused idle with `Print task does not exist`; temperatures and fans have idle-capable orders 1216 and 1221. | §5.4.3–5.4.5 |
-| Q4 | `multi_color_box` in E6 is an object for one ACE and an array for several. | §2.3.10, fixture |
+| Q4 | `multi_color_box` in E6 is an object holding the first ACE only, on a printer with one unit or with two; the E4 row holds an array of every unit. (Was: "an object for one ACE and an array for several" in E6, which a two-unit printer disproved.) | §2.1, §2.3.10, hass-anycubic #51 |
 | Q5 | `external_shelves` is sent all-null when no holder exists (firmware 2.0.1.9). | §2.3.8, hass-anycubic #28 |
 | Q6 | Job `status` can be `null` (seen on the China region); `0` is a distinct real value. | §3.1, library test |
 | Q7 | Job `settings`, `slice_param`, `slice_result` may be JSON-encoded strings or objects. | §3.1 |
