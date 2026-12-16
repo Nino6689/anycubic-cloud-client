@@ -146,7 +146,7 @@ from .tokens import (
     verify_token_signature,
 )
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 __all__ = [
     "Account",
