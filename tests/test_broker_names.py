@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import ipaddress
+import socket
 import ssl
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
@@ -36,6 +38,7 @@ from .tls_chain import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 IP4 = ipaddress.ip_address("192.0.2.7")
@@ -190,16 +193,27 @@ def test_d44_the_international_context_checks_the_name_itself() -> None:
 
 
 def _memory_handshake(
-    client: ssl.SSLContext, server: ssl.SSLContext, host: str | None
+    client: ssl.SSLContext,
+    server: ssl.SSLContext,
+    host: str | None,
+    step: Callable[[ssl.SSLObject], object] = lambda tls: tls.do_handshake(),
+    keep: list[ssl.SSLObject] | None = None,
 ) -> ssl.SSLObject:
-    """A handshake over memory BIOs (the asyncio form of a connection)."""
+    """A handshake over memory BIOs (the asyncio form of a connection).
+
+    ``step`` is what the client calls until it gets through: the handshake
+    itself, or a first write that leaves the handshake to OpenSSL. The client
+    object is also put in ``keep``, so a test can use it after a refusal.
+    """
     to_server, to_client = ssl.MemoryBIO(), ssl.MemoryBIO()
     s_in, s_out = ssl.MemoryBIO(), ssl.MemoryBIO()
     tls_client = client.wrap_bio(to_client, to_server, server_hostname=host)
     tls_server = server.wrap_bio(s_in, s_out, server_side=True)
+    if keep is not None:
+        keep.append(tls_client)
     for _ in range(10):
         try:
-            tls_client.do_handshake()
+            step(tls_client)
         except ssl.SSLWantReadError:
             pass
         else:
@@ -223,3 +237,62 @@ def test_d44_the_memory_bio_form_checks_the_name_too(tmp_path: Path) -> None:
     assert err.value.verify_code == HOSTNAME_MISMATCH
     with pytest.raises(ssl.SSLCertVerificationError, match="No host name"):
         _memory_handshake(client, server, None)
+
+
+def test_d44_a_write_before_the_handshake_checks_the_name_too(tmp_path: Path) -> None:
+    """OpenSSL completes a handshake left to the first write or read on its
+    own; the name is checked then as well, so no byte reaches a broker with
+    another name (sockets and memory BIOs)."""
+    root = make_root()
+    client = build_tls_context(make_secrets(root), Region.INTERNATIONAL.endpoints)
+    server = server_context(make_leaf(root), root, tmp_path)
+
+    def exchange(host: str) -> tuple[bytes, BaseException | None]:
+        near, far = socket.socketpair()
+        received: list[bytes] = []
+
+        def serve() -> None:
+            with (
+                contextlib.suppress(OSError),
+                far,
+                server.wrap_socket(far, server_side=True) as tls,
+            ):
+                while chunk := tls.recv(16):
+                    received.append(chunk)
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        error: BaseException | None = None
+        try:
+            with client.wrap_socket(
+                near, server_hostname=host, do_handshake_on_connect=False
+            ) as tls:
+                tls.write(b"\x10")  # no do_handshake() first
+                tls.sendall(b"\x00")
+        except ssl.SSLCertVerificationError as err:
+            error = err
+        finally:
+            near.close()
+            thread.join(10)
+        return b"".join(received), error
+
+    assert exchange(BROKER_HOST) == (b"\x10\x00", None)
+    data, error = exchange("anycubic.com")
+    assert data == b""
+    assert isinstance(error, ssl.SSLCertVerificationError)
+    assert "Hostname mismatch" in str(error)
+
+    # The memory-BIO form: a first write runs the handshake and the check,
+    # and a refused object stays refused.
+    named = _memory_handshake(client, server, BROKER_HOST, lambda tls: tls.write(b"x"))
+    with pytest.raises(ssl.SSLWantReadError):
+        named.read(1)  # checked once; nothing to read yet
+    kept: list[ssl.SSLObject] = []
+    with pytest.raises(ssl.SSLCertVerificationError, match="Hostname mismatch"):
+        _memory_handshake(
+            client, server, "anycubic.com", lambda tls: tls.write(b"x"), kept
+        )
+    (refused,) = kept
+    for attempt in (lambda: refused.write(b"x"), lambda: refused.read(1)):
+        with pytest.raises(ssl.SSLCertVerificationError):
+            attempt()

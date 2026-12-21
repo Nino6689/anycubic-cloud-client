@@ -23,9 +23,16 @@ from __future__ import annotations
 
 import ipaddress
 import ssl
+from typing import TYPE_CHECKING
 
 from cryptography import x509
 from cryptography.x509.oid import NameOID
+
+if TYPE_CHECKING:
+    from collections.abc import Buffer
+
+    type ReadableBuffer = Buffer
+    type WriteableBuffer = Buffer
 
 #: OpenSSL's ``X509_V_ERR_HOSTNAME_MISMATCH``, set on the error we raise.
 HOSTNAME_MISMATCH = 62
@@ -129,8 +136,13 @@ class BrokerSSLSocket(ssl.SSLSocket):
     """An SSL socket that checks the broker's name once the handshake is done.
 
     On a mismatch the socket is closed before the error is raised, so no MQTT
-    packet can be sent over it.
+    packet can be sent over it. Reading or writing before the name has been
+    checked runs the handshake (and the check) first: OpenSSL would otherwise
+    complete a handshake left to the first read or write on its own, without
+    the check.
     """
+
+    _name_checked = False
 
     def do_handshake(self, block: bool = False) -> None:
         super().do_handshake(block)
@@ -139,14 +151,51 @@ class BrokerSSLSocket(ssl.SSLSocket):
         except ssl.SSLCertVerificationError:
             self.close()
             raise
+        self._name_checked = True
+
+    def _require_name(self) -> None:
+        if not self._name_checked:
+            self.do_handshake()
+
+    def read(self, len: int = 1024, buffer: WriteableBuffer | None = None) -> bytes:
+        self._require_name()
+        return super().read(len, buffer)
+
+    def write(self, data: ReadableBuffer) -> int:
+        self._require_name()
+        return super().write(data)
+
+    def send(self, data: ReadableBuffer, flags: int = 0) -> int:
+        # sendall() and sendfile() send through here, recv() and
+        # recv_into() read through read().
+        self._require_name()
+        return super().send(data, flags)
 
 
 class BrokerSSLObject(ssl.SSLObject):
-    """The memory-BIO form of :class:`BrokerSSLSocket` (for asyncio users)."""
+    """The memory-BIO form of :class:`BrokerSSLSocket` (for asyncio users).
+
+    A refused name refuses every later read and write as well.
+    """
+
+    _name_checked = False
 
     def do_handshake(self) -> None:
         super().do_handshake()
         check_peer_name(self)
+        self._name_checked = True
+
+    def _require_name(self) -> None:
+        if not self._name_checked:
+            self.do_handshake()
+
+    def read(self, len: int = 1024, buffer: WriteableBuffer | None = None) -> bytes:
+        self._require_name()
+        return super().read(len, buffer)
+
+    def write(self, data: ReadableBuffer) -> int:
+        self._require_name()
+        return super().write(data)
 
 
 class BrokerTlsContext(ssl.SSLContext):

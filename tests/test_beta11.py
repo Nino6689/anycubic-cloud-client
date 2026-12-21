@@ -74,9 +74,11 @@ async def connect(
     *,
     host: str = BROKER_HOST,
     region: Region = Region.INTERNATIONAL,
+    seen: list[int] | None = None,
 ) -> list[int]:
     """Connect to a local broker presenting ``leaf`` as ``host``; return the
-    MQTT packets the broker received. Raises what ``connect`` raises."""
+    MQTT packets the broker received, also copied into ``seen`` once the
+    broker has closed, whether ``connect`` succeeded or raised."""
     trusted = make_root()
     if host != region.endpoints.mqtt_host:
         monkeypatch.setitem(
@@ -84,14 +86,19 @@ async def connect(
             region,
             dataclasses.replace(region.endpoints, mqtt_host=host),
         )
-    async with LocalBroker(server_context(leaf, trusted, tmp_path)) as broker:
-        resolve_to(monkeypatch, {host}, broker)
-        link = link_for(http, trusted, region)
-        try:
-            await link.connect()
-            assert link.is_connected
-        finally:
-            await link.disconnect()
+    broker = LocalBroker(server_context(leaf, trusted, tmp_path))
+    try:
+        async with broker:
+            resolve_to(monkeypatch, {host}, broker)
+            link = link_for(http, trusted, region)
+            try:
+                await link.connect()
+                assert link.is_connected
+            finally:
+                await link.disconnect()
+    finally:
+        if seen is not None:
+            seen.extend(broker.packets)
     return broker.packets
 
 
@@ -107,8 +114,10 @@ async def test_d44_the_international_broker_connects(
     """The real shape: no subjectAltName, common name ``*.anycubic.com``,
     reached as ``mqtt-universe.anycubic.com`` from the region table."""
     leaf = make_leaf(make_root())
-    packets = await connect(http, monkeypatch, tmp_path, leaf)
+    seen: list[int] = []
+    packets = await connect(http, monkeypatch, tmp_path, leaf, seen=seen)
     assert packets[:2] == [CONNECT, SUBSCRIBE]
+    assert seen == packets  # what the refusal tests read is the broker's record
 
 
 @pytest.mark.parametrize(
@@ -130,16 +139,12 @@ async def test_d44_another_host_name_is_refused(
 ) -> None:
     leaf = make_leaf(make_root())
     packets: list[int] = []
-
-    async def attempt() -> None:
-        packets.extend(await connect(http, monkeypatch, tmp_path, leaf, host=host))
-
     with (
         caplog.at_level(logging.ERROR),
         pytest.raises(MqttConnectionError, match="SSLCertVerificationError"),
     ):
-        await attempt()
-    assert packets == []
+        await connect(http, monkeypatch, tmp_path, leaf, host=host, seen=packets)
+    assert packets == []  # the broker received nothing
     assert "certificate" in caplog.text
     assert f"host={host}:8883" in caplog.text
 
