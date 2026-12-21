@@ -261,7 +261,10 @@ class CloudMqttClient:
         client.username_pw_set(identity.username, identity.password)
         client.tls_set_context(context)
         # No tls_insecure_set(): paho takes the hostname setting from the
-        # context, and the chain is always verified against the pinned CA.
+        # context. OpenSSL's own name check is off there, so paho never calls
+        # ssl.match_hostname (gone since Python 3.12); the broker's name is
+        # checked by the context's sockets instead (D44), and the chain is
+        # always verified against the pinned CA.
         client.reconnect_delay_set(RECONNECT_MIN_DELAY, RECONNECT_MAX_DELAY)
         client.on_connect = self._on_connect
         client.on_subscribe = self._on_subscribe

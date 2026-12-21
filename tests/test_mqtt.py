@@ -35,6 +35,7 @@ from anycubic_cloud_client import (
     redact_topic,
     user_topics,
 )
+from anycubic_cloud_client.broker_tls import BrokerTlsContext
 from anycubic_cloud_client.mqtt_identity import (
     android_password,
     build_tls_context,
@@ -115,10 +116,13 @@ def test_tls_context(secrets: CloudSecrets) -> None:
     context = build_tls_context(secrets, Region.INTERNATIONAL.endpoints)
     assert context.minimum_version == ssl.TLSVersion.TLSv1_2
     assert context.verify_mode == ssl.CERT_REQUIRED
-    assert context.check_hostname is True
+    # The name is checked by the context's own sockets, not OpenSSL (D44).
+    assert isinstance(context, BrokerTlsContext)
+    assert context.check_hostname is False
     assert not context.verify_flags & ssl.VERIFY_X509_STRICT
     assert len(context.get_ca_certs()) == 1  # only the pinned CA
     china = build_tls_context(secrets, Region.CHINA.endpoints)
+    assert not isinstance(china, BrokerTlsContext)
     assert china.check_hostname is False
     assert china.verify_mode == ssl.CERT_REQUIRED
 
@@ -309,7 +313,7 @@ async def test_connect_subscribes_everything(
     assert paho.insecure is None  # paho is never put in insecure mode
     assert paho.reconnect_delay == (5, 120)
     assert paho.context is not None
-    assert paho.context.check_hostname
+    assert isinstance(paho.context, BrokerTlsContext)  # the name is checked (D44)
     username, _ = paho.credentials[0]
     assert username.startswith(f"user|pcf|{EMAIL}|")
     (topics,) = paho.subscribed
@@ -336,6 +340,7 @@ async def test_china_waives_only_the_hostname_check(
     assert h.paho.insecure is None
     assert h.paho.context is not None
     assert h.paho.context.check_hostname is False
+    assert not isinstance(h.paho.context, BrokerTlsContext)
     assert h.paho.connected_to == ("mqtt.anycubicloud.com", 8883, 1200)
     assert h.paho.context is not None
     assert h.paho.context.verify_mode == ssl.CERT_REQUIRED

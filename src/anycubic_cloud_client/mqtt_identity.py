@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import bcrypt
 from cryptography.hazmat.primitives.asymmetric import padding
 
+from .broker_tls import BrokerTlsContext
 from .errors import MqttNotAllowedError
 from .regions import AuthMode, RegionEndpoints
 from .signing import md5_hex
@@ -129,12 +130,23 @@ def build_tls_context(
     ``keyUsage``); security level 0 (the client certificate is SHA-1
     signed); mutual TLS with the client certificate and key.
 
+    Where the region checks the broker's name, the check is the library's own
+    (:class:`~.broker_tls.BrokerTlsContext`, D44), not OpenSSL's: the
+    international broker is named only by its certificate's common name,
+    which OpenSSL 4 no longer reads. OpenSSL's ``check_hostname`` is off in
+    both regions, which also tells paho-mqtt not to call
+    ``ssl.match_hostname`` (gone since Python 3.12).
+
     Blocking (it writes the client material to a private temporary file for
     ``load_cert_chain``, which only reads files): run it in an executor.
     """
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context = (
+        BrokerTlsContext(ssl.PROTOCOL_TLS_CLIENT)
+        if endpoints.mqtt_check_hostname
+        else ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    )
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.check_hostname = endpoints.mqtt_check_hostname
+    context.check_hostname = False
     context.verify_mode = ssl.CERT_REQUIRED
     context.verify_flags &= ~ssl.VERIFY_X509_STRICT
     context.set_ciphers("DEFAULT:@SECLEVEL=0")

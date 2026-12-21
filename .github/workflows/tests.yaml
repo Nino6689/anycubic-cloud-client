@@ -23,6 +23,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[test]" || pip install -e . pytest pytest-asyncio pytest-cov
           pip install ruff mypy
+      - name: OpenSSL
+        run: python -c "import ssl; print('ssl.OPENSSL_VERSION =', ssl.OPENSSL_VERSION)"
       - name: Lint
         run: ruff check .
       - name: Format
@@ -31,3 +33,44 @@ jobs:
         run: mypy --strict src
       - name: Tests
         run: pytest -q
+
+  # D44: cloud MQTT must work on a Python built on OpenSSL 4, which no longer
+  # reads a certificate's common name for the host name. uv's CPython 3.14.11
+  # bundles OpenSSL 3.5, and the jobs above print the OpenSSL they run on;
+  # Homebrew's python@3.14 links openssl@4. This job fails unless it really
+  # is on OpenSSL 4.x.
+  openssl4:
+    name: test (OpenSSL 4, Homebrew python@3.14, macOS)
+    runs-on: macos-latest
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Homebrew python@3.14
+        run: |
+          brew update --quiet
+          brew install python@3.14
+          brew upgrade python@3.14 || true
+          echo "PYTHON=$(brew --prefix python@3.14)/bin/python3.14" >> "$GITHUB_ENV"
+      - name: The Python must be built on OpenSSL 4
+        run: |
+          "$PYTHON" - <<'PY'
+          import ssl, sys
+          print(sys.version)
+          print("ssl.OPENSSL_VERSION =", ssl.OPENSSL_VERSION)
+          if ssl.OPENSSL_VERSION_INFO[0] != 4:
+              print(f"::error::expected OpenSSL 4.x, got {ssl.OPENSSL_VERSION}")
+              sys.exit(1)
+          PY
+      - name: Install
+        run: |
+          "$PYTHON" -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/pip install -e ".[test]"
+          .venv/bin/python -c "import ssl; print('venv:', ssl.OPENSSL_VERSION)"
+      - name: Tests
+        run: .venv/bin/python -m pytest -q
+      - name: D44 tests, verbose
+        run: .venv/bin/python -m pytest -v -s --no-cov tests/test_beta11.py

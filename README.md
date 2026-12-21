@@ -161,11 +161,13 @@ arrive; the printer id is tied to its key by `get_printers()` or
   storage lock is always released, also after a failure); print a cloud file,
   a printer or USB file, or a fresh upload, with the ACE slot mapping and
   G-code header parsing.
-- **Cloud MQTT**: identity per mode, the pinned-CA TLS context, subscription
-  and routing, parsing of every message kind (reusing `anycubic-lan` where the
-  body is the LAN body), reconnect with back-off, printers subscribed as soon
-  as they are added, a clear error when the broker refuses the login, and
-  firmware update progress.
+- **Cloud MQTT**: identity per mode, the pinned-CA TLS context (the broker's
+  host name is checked by the library, so a certificate named only by its
+  common name, as the international broker's is, passes on OpenSSL 3 and 4
+  alike), subscription and routing, parsing of every message kind (reusing
+  `anycubic-lan` where the body is the LAN body), reconnect with back-off,
+  printers subscribed as soon as they are added, a clear error when the
+  broker refuses the login, and firmware update progress.
 - **Cloud camera**: the camera-open order with its retry after a fresh login,
   and an Agora WebRTC **signalling** client that turns the credentials and a
   browser's SDP offer into an SDP answer (no media passes through it).
