@@ -39,6 +39,9 @@ class RegionEndpoints:
     mqtt_host: str
     mqtt_port: int
     mqtt_check_hostname: bool
+    """Whether the broker's certificate must name ``mqtt_host``. The check is
+    the library's own (``broker_tls``), not OpenSSL's, so that a certificate
+    named only by its common name passes on OpenSSL 4 too (D44)."""
     image_base: str
 
     @property
