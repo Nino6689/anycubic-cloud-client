@@ -296,3 +296,33 @@ def test_d44_a_write_before_the_handshake_checks_the_name_too(tmp_path: Path) ->
     for attempt in (lambda: refused.write(b"x"), lambda: refused.read(1)):
         with pytest.raises(ssl.SSLCertVerificationError):
             attempt()
+
+
+def test_d44_a_refused_socket_is_closed(tmp_path: Path) -> None:
+    """B11-A1: after a name mismatch the socket is closed, not left open."""
+    root = make_root()
+    client = build_tls_context(make_secrets(root), Region.INTERNATIONAL.endpoints)
+    server = server_context(make_leaf(root), root, tmp_path)
+    near, far = socket.socketpair()
+    far.settimeout(10)
+
+    def serve() -> None:
+        with (
+            contextlib.suppress(OSError),
+            far,
+            server.wrap_socket(far, server_side=True) as tls,
+        ):
+            tls.recv(16)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    tls = client.wrap_socket(
+        near, server_hostname="anycubic.com", do_handshake_on_connect=False
+    )
+    try:
+        with pytest.raises(ssl.SSLCertVerificationError, match="Hostname mismatch"):
+            tls.do_handshake()
+        assert tls.fileno() == -1  # closed by the refusal itself
+    finally:
+        tls.close()
+        thread.join(10)
